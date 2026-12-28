@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "tracky",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev"],
+      "port": 5173
+    },
+    {
+      "name": "tracky-demo",
+      "runtimeExecutable": "env",
+      "runtimeArgs": ["TRACKY_DB=data/demo.db", "TRACKY_PORT=3418", "npx", "concurrently", "-k", "npm:dev:api", "vite --port 5174"],
+      "port": 5174
+    }
+  ]
+}
