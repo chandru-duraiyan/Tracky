@@ -1,82 +1,59 @@
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+/**
+ * Database access for Supabase Postgres.
+ *
+ * Every API request runs in one transaction *as the signed-in user*: the
+ * transaction sets `request.jwt.claims` and switches to the `authenticated`
+ * role, so Supabase's Row Level Security policies (auth.uid()) apply to every
+ * query. The server never reads or writes another user's rows, even by
+ * mistake, and needs no service-role key.
+ */
+import postgres from 'postgres';
 
-export type Db = DatabaseSync;
-
-/** Ordered migrations; PRAGMA user_version records how many have run. */
-const MIGRATIONS: string[] = [
-  `
-  CREATE TABLE habits (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    name          TEXT    NOT NULL,
-    category      TEXT    NOT NULL CHECK (category IN ('do', 'dont')),
-    description   TEXT    NOT NULL DEFAULT '',
-    tracking_type TEXT    NOT NULL CHECK (tracking_type IN ('boolean', 'numeric')),
-    target        REAL,
-    unit          TEXT    NOT NULL DEFAULT '',
-    weight        INTEGER NOT NULL DEFAULT 1 CHECK (weight BETWEEN 1 AND 10),
-    threshold     INTEGER NOT NULL DEFAULT 100 CHECK (threshold BETWEEN 1 AND 100),
-    sort_order    INTEGER NOT NULL DEFAULT 0,
-    created_at    TEXT    NOT NULL
-  );
-
-  -- When a habit was active. Deactivating closes the open period, so
-  -- history (and the days it counted for) is preserved.
-  CREATE TABLE habit_periods (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    habit_id   INTEGER NOT NULL REFERENCES habits(id) ON DELETE CASCADE,
-    start_date TEXT    NOT NULL,
-    end_date   TEXT,
-    CHECK (end_date IS NULL OR end_date >= start_date)
-  );
-  CREATE INDEX idx_periods_habit ON habit_periods(habit_id);
-
-  -- One record per habit per day.
-  CREATE TABLE entries (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    habit_id   INTEGER NOT NULL REFERENCES habits(id) ON DELETE CASCADE,
-    date       TEXT    NOT NULL,
-    value      REAL    NOT NULL CHECK (value >= 0),
-    updated_at TEXT    NOT NULL,
-    UNIQUE (habit_id, date)
-  );
-  CREATE INDEX idx_entries_date ON entries(date);
-
-  CREATE TABLE settings (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-  );
-  `,
-];
-
-export function openDb(file: string): Db {
-  if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
-  const db = new DatabaseSync(file);
-  db.exec('PRAGMA foreign_keys = ON;');
-  if (file !== ':memory:') db.exec('PRAGMA journal_mode = WAL;');
-  migrate(db);
-  return db;
+export interface Tx {
+  query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]>;
 }
 
-function migrate(db: Db) {
-  const { user_version: version } = db.prepare('PRAGMA user_version').get() as { user_version: number };
-  for (let i = version; i < MIGRATIONS.length; i++) {
-    transaction(db, () => {
-      db.exec(MIGRATIONS[i]);
-      db.exec(`PRAGMA user_version = ${i + 1}`);
-    });
-  }
+export interface Db {
+  /** Run `fn` in a single transaction as `userId`, with RLS enforced. */
+  asUser<T>(userId: string, fn: (tx: Tx) => Promise<T>): Promise<T>;
+  /** Cheap connectivity check (no user data). */
+  ping(): Promise<void>;
+  close(): Promise<void>;
 }
 
-export function transaction<T>(db: Db, fn: () => T): T {
-  db.exec('BEGIN');
-  try {
-    const result = fn();
-    db.exec('COMMIT');
-    return result;
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+/** SQL that makes the rest of the transaction run as the given user. */
+export const ACT_AS_USER_SQL = `select set_config('request.jwt.claims', $1, true), set_config('role', 'authenticated', true)`;
+export const claimsFor = (userId: string) => JSON.stringify({ sub: userId, role: 'authenticated' });
+
+/**
+ * Connect with a Postgres URL. On Supabase use the connection *pooler* in
+ * transaction mode (port 6543): it suits short-lived serverless functions.
+ */
+export function postgresDb(url: string): Db {
+  const local = /@(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(url);
+  const sql = postgres(url, {
+    // The transaction pooler can't keep prepared statements between requests.
+    prepare: false,
+    // One connection per serverless instance; a few locally.
+    max: process.env.VERCEL ? 1 : 5,
+    idle_timeout: 20,
+    connect_timeout: 10,
+    ssl: local ? false : 'require',
+    onnotice: () => {},
+  });
+
+  return {
+    async asUser(userId, fn) {
+      return (await sql.begin(async (t) => {
+        await t.unsafe(ACT_AS_USER_SQL, [claimsFor(userId)]);
+        return fn({ query: async (text, params = []) => [...(await t.unsafe(text, params as never[]))] as never[] });
+      })) as Awaited<ReturnType<typeof fn>>;
+    },
+    async ping() {
+      await sql`select 1`;
+    },
+    async close() {
+      await sql.end({ timeout: 5 });
+    },
+  };
 }

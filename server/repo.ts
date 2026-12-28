@@ -1,8 +1,13 @@
-/** Data access. All writes are validated in app.ts before reaching here. */
+/**
+ * Data access (Postgres). Every function runs inside a request transaction
+ * created by `Db.asUser`, so Row Level Security scopes all reads and writes
+ * to the signed-in user and new rows get their user_id from auth.uid().
+ * Input is validated in app.ts before reaching here.
+ */
 import { addDays, isValidKey, type DateKey } from '../shared/dates.ts';
 import { DEFAULT_SETTINGS, type ActivePeriod, type AppData, type Entry, type Habit, type Settings } from '../shared/types.ts';
 import type { HabitInput } from '../shared/validation.ts';
-import { transaction, type Db } from './db.ts';
+import type { Tx } from './db.ts';
 
 interface HabitRow {
   id: number;
@@ -15,7 +20,7 @@ interface HabitRow {
   weight: number;
   threshold: number;
   sort_order: number;
-  created_at: string;
+  created_at: string | Date;
 }
 
 interface PeriodRow {
@@ -29,10 +34,17 @@ interface EntryRow {
   habit_id: number;
   date: string;
   value: number;
-  updated_at: string;
+  updated_at: string | Date;
 }
 
-const now = () => new Date().toISOString();
+// Dates are selected as text ("YYYY-MM-DD") so no driver ever turns a
+// calendar day into a timezone-shifted Date object.
+const HABIT_COLS = 'id, name, category, description, tracking_type, target, unit, weight, threshold, sort_order, created_at';
+const PERIOD_COLS = 'id, habit_id, start_date::text as start_date, end_date::text as end_date';
+const ENTRY_COLS = 'habit_id, date::text as date, value, updated_at';
+
+const iso = (v: string | Date) => (v instanceof Date ? v : new Date(v)).toISOString();
+const num = (v: unknown) => (v == null ? null : Number(v));
 
 function toHabit(row: HabitRow, periods: ActivePeriod[]): Habit {
   return {
@@ -41,25 +53,24 @@ function toHabit(row: HabitRow, periods: ActivePeriod[]): Habit {
     category: row.category,
     description: row.description,
     trackingType: row.tracking_type,
-    target: row.target,
+    target: num(row.target),
     unit: row.unit,
     weight: row.weight,
     threshold: row.threshold,
     sortOrder: row.sort_order,
-    createdAt: row.created_at,
+    createdAt: iso(row.created_at),
     active: periods.some((p) => p.end === null),
     periods,
   };
 }
 
-const toEntry = (r: EntryRow): Entry => ({ habitId: r.habit_id, date: r.date, value: r.value, updatedAt: r.updated_at });
+const toEntry = (r: EntryRow): Entry => ({ habitId: r.habit_id, date: r.date, value: Number(r.value), updatedAt: iso(r.updated_at) });
 
-function periodsByHabit(db: Db, habitId?: number): Map<number, ActivePeriod[]> {
-  const rows = (
+async function periodsByHabit(tx: Tx, habitId?: number): Promise<Map<number, ActivePeriod[]>> {
+  const rows =
     habitId === undefined
-      ? db.prepare('SELECT * FROM habit_periods ORDER BY start_date, id').all()
-      : db.prepare('SELECT * FROM habit_periods WHERE habit_id = ? ORDER BY start_date, id').all(habitId)
-  ) as unknown as PeriodRow[];
+      ? await tx.query<PeriodRow>(`select ${PERIOD_COLS} from habit_periods order by start_date, id`)
+      : await tx.query<PeriodRow>(`select ${PERIOD_COLS} from habit_periods where habit_id = $1 order by start_date, id`, [habitId]);
   const map = new Map<number, ActivePeriod[]>();
   for (const r of rows) {
     const list = map.get(r.habit_id) ?? [];
@@ -71,183 +82,184 @@ function periodsByHabit(db: Db, habitId?: number): Map<number, ActivePeriod[]> {
 
 // ------------------------------------------------------------------ habits
 
-export function listHabits(db: Db): Habit[] {
-  const rows = db.prepare('SELECT * FROM habits ORDER BY sort_order, id').all() as unknown as HabitRow[];
-  const periods = periodsByHabit(db);
+export async function listHabits(tx: Tx): Promise<Habit[]> {
+  const rows = await tx.query<HabitRow>(`select ${HABIT_COLS} from habits order by sort_order, id`);
+  const periods = await periodsByHabit(tx);
   return rows.map((r) => toHabit(r, periods.get(r.id) ?? []));
 }
 
-export function getHabit(db: Db, id: number): Habit | null {
-  const row = db.prepare('SELECT * FROM habits WHERE id = ?').get(id) as unknown as HabitRow | undefined;
+export async function getHabit(tx: Tx, id: number): Promise<Habit | null> {
+  const [row] = await tx.query<HabitRow>(`select ${HABIT_COLS} from habits where id = $1`, [id]);
   if (!row) return null;
-  return toHabit(row, periodsByHabit(db, id).get(id) ?? []);
+  return toHabit(row, (await periodsByHabit(tx, id)).get(id) ?? []);
 }
 
-export function createHabit(db: Db, input: HabitInput): Habit {
-  const id = transaction(db, () => {
-    const { next } = db.prepare('SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM habits').get() as { next: number };
-    const result = db
-      .prepare(
-        `INSERT INTO habits (name, category, description, tracking_type, target, unit, weight, threshold, sort_order, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(input.name, input.category, input.description, input.trackingType, input.target, input.unit, input.weight, input.threshold, next, now());
-    const habitId = Number(result.lastInsertRowid);
-    db.prepare('INSERT INTO habit_periods (habit_id, start_date, end_date) VALUES (?, ?, NULL)').run(habitId, input.startDate);
-    return habitId;
-  });
-  return getHabit(db, id)!;
+export async function createHabit(tx: Tx, input: HabitInput): Promise<Habit> {
+  const [{ next }] = await tx.query<{ next: number }>('select (coalesce(max(sort_order), -1) + 1)::int as next from habits');
+  const [{ id }] = await tx.query<{ id: number }>(
+    `insert into habits (name, category, description, tracking_type, target, unit, weight, threshold, sort_order)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
+    [input.name, input.category, input.description, input.trackingType, input.target, input.unit, input.weight, input.threshold, next],
+  );
+  await tx.query('insert into habit_periods (habit_id, start_date, end_date) values ($1, $2, null)', [id, input.startDate]);
+  return (await getHabit(tx, id))!;
 }
 
-export function countEntries(db: Db, habitId: number): number {
-  return (db.prepare('SELECT COUNT(*) AS n FROM entries WHERE habit_id = ?').get(habitId) as { n: number }).n;
+export async function countEntries(tx: Tx, habitId: number): Promise<number> {
+  const [{ n }] = await tx.query<{ n: number }>('select count(*)::int as n from entries where habit_id = $1', [habitId]);
+  return n;
 }
 
 /** Update fields; startDate moves the start of the first active period. */
-export function updateHabit(db: Db, id: number, input: HabitInput): Habit {
-  transaction(db, () => {
-    db.prepare(
-      `UPDATE habits SET name = ?, category = ?, description = ?, tracking_type = ?, target = ?, unit = ?, weight = ?, threshold = ?
-       WHERE id = ?`,
-    ).run(input.name, input.category, input.description, input.trackingType, input.target, input.unit, input.weight, input.threshold, id);
-    const first = db.prepare('SELECT * FROM habit_periods WHERE habit_id = ? ORDER BY start_date, id LIMIT 1').get(id) as unknown as
-      | PeriodRow
-      | undefined;
-    if (first) db.prepare('UPDATE habit_periods SET start_date = ? WHERE id = ?').run(input.startDate, first.id);
-    else db.prepare('INSERT INTO habit_periods (habit_id, start_date, end_date) VALUES (?, ?, NULL)').run(id, input.startDate);
-  });
-  return getHabit(db, id)!;
+export async function updateHabit(tx: Tx, id: number, input: HabitInput): Promise<Habit> {
+  await tx.query(
+    `update habits set name = $1, category = $2, description = $3, tracking_type = $4, target = $5, unit = $6, weight = $7, threshold = $8
+     where id = $9`,
+    [input.name, input.category, input.description, input.trackingType, input.target, input.unit, input.weight, input.threshold, id],
+  );
+  const [first] = await tx.query<PeriodRow>(`select ${PERIOD_COLS} from habit_periods where habit_id = $1 order by start_date, id limit 1`, [id]);
+  if (first) await tx.query('update habit_periods set start_date = $1 where id = $2', [input.startDate, first.id]);
+  else await tx.query('insert into habit_periods (habit_id, start_date, end_date) values ($1, $2, null)', [id, input.startDate]);
+  return (await getHabit(tx, id))!;
 }
 
 /**
  * Deactivate: close the open period. If today is already tracked, today
  * stays counted; otherwise the habit stops counting from today.
  */
-export function deactivateHabit(db: Db, id: number, today: DateKey): Habit {
-  transaction(db, () => {
-    const open = db.prepare('SELECT * FROM habit_periods WHERE habit_id = ? AND end_date IS NULL').get(id) as unknown as PeriodRow | undefined;
-    if (!open) return;
-    const trackedToday = db.prepare('SELECT 1 FROM entries WHERE habit_id = ? AND date = ?').get(id, today);
-    const end = trackedToday ? today : addDays(today, -1);
-    if (end < open.start_date) db.prepare('DELETE FROM habit_periods WHERE id = ?').run(open.id);
-    else db.prepare('UPDATE habit_periods SET end_date = ? WHERE id = ?').run(end, open.id);
-  });
-  return getHabit(db, id)!;
+export async function deactivateHabit(tx: Tx, id: number, today: DateKey): Promise<Habit> {
+  const [open] = await tx.query<PeriodRow>(`select ${PERIOD_COLS} from habit_periods where habit_id = $1 and end_date is null`, [id]);
+  if (open) {
+    const tracked = await tx.query('select 1 from entries where habit_id = $1 and date = $2', [id, today]);
+    const end = tracked.length ? today : addDays(today, -1);
+    if (end < open.start_date) await tx.query('delete from habit_periods where id = $1', [open.id]);
+    else await tx.query('update habit_periods set end_date = $1 where id = $2', [end, open.id]);
+  }
+  return (await getHabit(tx, id))!;
 }
 
 /** Reactivate from today (re-opening the last period if it ended yesterday or today). */
-export function activateHabit(db: Db, id: number, today: DateKey): Habit {
-  transaction(db, () => {
-    const open = db.prepare('SELECT 1 FROM habit_periods WHERE habit_id = ? AND end_date IS NULL').get(id);
-    if (open) return;
-    const last = db.prepare('SELECT * FROM habit_periods WHERE habit_id = ? ORDER BY end_date DESC, id DESC LIMIT 1').get(id) as unknown as
-      | PeriodRow
-      | undefined;
+export async function activateHabit(tx: Tx, id: number, today: DateKey): Promise<Habit> {
+  const open = await tx.query('select 1 from habit_periods where habit_id = $1 and end_date is null', [id]);
+  if (!open.length) {
+    const [last] = await tx.query<PeriodRow>(
+      `select ${PERIOD_COLS} from habit_periods where habit_id = $1 order by end_date desc nulls last, id desc limit 1`,
+      [id],
+    );
     if (last && last.end_date && last.end_date >= addDays(today, -1)) {
-      db.prepare('UPDATE habit_periods SET end_date = NULL WHERE id = ?').run(last.id);
+      await tx.query('update habit_periods set end_date = null where id = $1', [last.id]);
     } else {
-      db.prepare('INSERT INTO habit_periods (habit_id, start_date, end_date) VALUES (?, ?, NULL)').run(id, today);
+      await tx.query('insert into habit_periods (habit_id, start_date, end_date) values ($1, $2, null)', [id, today]);
     }
-  });
-  return getHabit(db, id)!;
+  }
+  return (await getHabit(tx, id))!;
 }
 
-export function deleteHabit(db: Db, id: number): boolean {
-  return db.prepare('DELETE FROM habits WHERE id = ?').run(id).changes > 0;
+export async function deleteHabit(tx: Tx, id: number): Promise<boolean> {
+  return (await tx.query('delete from habits where id = $1 returning id', [id])).length > 0;
 }
 
-export function reorderHabits(db: Db, ids: number[]) {
-  transaction(db, () => {
-    const stmt = db.prepare('UPDATE habits SET sort_order = ? WHERE id = ?');
-    ids.forEach((id, i) => stmt.run(i, id));
-  });
+export async function reorderHabits(tx: Tx, ids: number[]) {
+  await tx.query(
+    `update habits h set sort_order = v.ord - 1
+     from unnest($1::int[]) with ordinality as v(id, ord)
+     where h.id = v.id`,
+    [ids],
+  );
 }
 
 // ----------------------------------------------------------------- entries
 
-export function listEntries(db: Db): Entry[] {
-  return (db.prepare('SELECT habit_id, date, value, updated_at FROM entries ORDER BY date, habit_id').all() as unknown as EntryRow[]).map(toEntry);
+export async function listEntries(tx: Tx): Promise<Entry[]> {
+  return (await tx.query<EntryRow>(`select ${ENTRY_COLS} from entries order by date, habit_id`)).map(toEntry);
 }
 
 /** Insert or replace the single entry for (habit, date). */
-export function upsertEntry(db: Db, habitId: number, date: DateKey, value: number): Entry {
-  const updatedAt = now();
-  db.prepare(
-    `INSERT INTO entries (habit_id, date, value, updated_at) VALUES (?, ?, ?, ?)
-     ON CONFLICT (habit_id, date) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-  ).run(habitId, date, value, updatedAt);
-  return { habitId, date, value, updatedAt };
+export async function upsertEntry(tx: Tx, habitId: number, date: DateKey, value: number): Promise<Entry> {
+  const [row] = await tx.query<EntryRow>(
+    `insert into entries (habit_id, date, value) values ($1, $2, $3)
+     on conflict (habit_id, date) do update set value = excluded.value, updated_at = now()
+     returning ${ENTRY_COLS}`,
+    [habitId, date, value],
+  );
+  return toEntry(row);
 }
 
-export function deleteEntry(db: Db, habitId: number, date: DateKey): boolean {
-  return db.prepare('DELETE FROM entries WHERE habit_id = ? AND date = ?').run(habitId, date).changes > 0;
+export async function deleteEntry(tx: Tx, habitId: number, date: DateKey): Promise<boolean> {
+  return (await tx.query('delete from entries where habit_id = $1 and date = $2 returning id', [habitId, date])).length > 0;
 }
 
 // ---------------------------------------------------------------- settings
 
-export function getSettings(db: Db): Settings {
-  const rows = db.prepare('SELECT key, value FROM settings').all() as unknown as { key: string; value: string }[];
+export async function getSettings(tx: Tx): Promise<Settings> {
+  const rows = await tx.query<{ key: string; value: string }>('select key, value::text as value from user_settings');
   const stored = Object.fromEntries(rows.map((r) => [r.key, JSON.parse(r.value)]));
   return { ...DEFAULT_SETTINGS, ...stored };
 }
 
-export function saveSettings(db: Db, settings: Settings): Settings {
-  transaction(db, () => {
-    const stmt = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value');
-    for (const [k, v] of Object.entries(settings)) stmt.run(k, JSON.stringify(v));
-  });
-  return getSettings(db);
+export async function saveSettings(tx: Tx, settings: Settings): Promise<Settings> {
+  for (const [k, v] of Object.entries(settings)) {
+    if (!(k in DEFAULT_SETTINGS)) continue;
+    await tx.query(
+      `insert into user_settings (key, value) values ($1, $2::jsonb)
+       on conflict (user_id, key) do update set value = excluded.value`,
+      [k, JSON.stringify(v)],
+    );
+  }
+  return getSettings(tx);
 }
 
 // ------------------------------------------------------- export / import
 
-export function getAll(db: Db): AppData {
-  return { habits: listHabits(db), entries: listEntries(db), settings: getSettings(db) };
+export async function getAll(tx: Tx): Promise<AppData> {
+  return { habits: await listHabits(tx), entries: await listEntries(tx), settings: await getSettings(tx) };
 }
 
-export function resetAll(db: Db) {
-  transaction(db, () => {
-    db.exec('DELETE FROM entries; DELETE FROM habit_periods; DELETE FROM habits; DELETE FROM settings;');
-    db.exec("DELETE FROM sqlite_sequence WHERE name IN ('habits', 'habit_periods', 'entries');");
-  });
+/** Delete the signed-in user's habits, entries and settings. */
+export async function resetAll(tx: Tx) {
+  await tx.query('delete from entries');
+  await tx.query('delete from habit_periods');
+  await tx.query('delete from habits');
+  await tx.query('delete from user_settings');
 }
 
 /**
- * Replace everything with an export file. Validates structure strictly and
- * remaps habit ids; throws an Error with a readable message on bad input.
+ * Replace the user's data with an export file (already checked by
+ * checkImport). Habit ids are remapped; the database CHECK constraints are
+ * the last line of defence and abort the whole import on bad values.
  */
-export function importAll(db: Db, data: AppData) {
-  transaction(db, () => {
-    db.exec('DELETE FROM entries; DELETE FROM habit_periods; DELETE FROM habits;');
-    const idMap = new Map<number, number>();
-    const insHabit = db.prepare(
-      `INSERT INTO habits (name, category, description, tracking_type, target, unit, weight, threshold, sort_order, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+export async function importAll(tx: Tx, data: AppData) {
+  await tx.query('delete from entries');
+  await tx.query('delete from habit_periods');
+  await tx.query('delete from habits');
+  const idMap = new Map<number, number>();
+  for (const [i, h] of data.habits.entries()) {
+    const [{ id }] = await tx.query<{ id: number }>(
+      `insert into habits (name, category, description, tracking_type, target, unit, weight, threshold, sort_order, created_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce($10::timestamptz, now())) returning id`,
+      [h.name, h.category, h.description ?? '', h.trackingType, h.target ?? null, h.unit ?? '', h.weight, h.threshold ?? 100, i, h.createdAt ?? null],
     );
-    const insPeriod = db.prepare('INSERT INTO habit_periods (habit_id, start_date, end_date) VALUES (?, ?, ?)');
-    data.habits.forEach((h, i) => {
-      const r = insHabit.run(h.name, h.category, h.description ?? '', h.trackingType, h.target, h.unit ?? '', h.weight, h.threshold ?? 100, i, h.createdAt ?? now());
-      const newId = Number(r.lastInsertRowid);
-      idMap.set(h.id, newId);
-      for (const p of h.periods) insPeriod.run(newId, p.start, p.end);
-    });
-    const insEntry = db.prepare('INSERT OR REPLACE INTO entries (habit_id, date, value, updated_at) VALUES (?, ?, ?, ?)');
-    for (const e of data.entries) {
-      const habitId = idMap.get(e.habitId);
-      if (habitId === undefined) throw new Error(`Entry on ${e.date} refers to an unknown habit.`);
-      insEntry.run(habitId, e.date, e.value, e.updatedAt ?? now());
+    idMap.set(h.id, id);
+    for (const p of h.periods) {
+      await tx.query('insert into habit_periods (habit_id, start_date, end_date) values ($1, $2, $3)', [id, p.start, p.end]);
     }
-    if (data.settings) {
-      db.exec('DELETE FROM settings');
-      const stmt = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)');
-      for (const [k, v] of Object.entries({ ...DEFAULT_SETTINGS, ...data.settings })) {
-        if (k in DEFAULT_SETTINGS) stmt.run(k, JSON.stringify(v));
-      }
-    }
-  });
+  }
+  for (const e of data.entries) {
+    const habitId = idMap.get(e.habitId);
+    if (habitId === undefined) throw new Error(`Entry on ${e.date} refers to an unknown habit.`);
+    await tx.query(
+      `insert into entries (habit_id, date, value, updated_at) values ($1, $2, $3, coalesce($4::timestamptz, now()))
+       on conflict (habit_id, date) do update set value = excluded.value, updated_at = excluded.updated_at`,
+      [habitId, e.date, e.value, e.updatedAt ?? null],
+    );
+  }
+  if (data.settings) {
+    await tx.query('delete from user_settings');
+    await saveSettings(tx, { ...DEFAULT_SETTINGS, ...data.settings });
+  }
 }
 
-/** Structural check for an import file (values are re-validated by SQL CHECKs too). */
+/** Structural check for an import file (values are re-checked by SQL constraints too). */
 export function checkImport(raw: unknown): { ok: true; data: AppData } | { ok: false; error: string } {
   const fail = (error: string) => ({ ok: false as const, error });
   if (typeof raw !== 'object' || raw === null) return fail('The file is not a Tracky export.');
@@ -266,6 +278,7 @@ export function checkImport(raw: unknown): { ok: true; data: AppData } | { ok: f
     for (const p of h.periods) {
       if (!isValidKey(p?.start) || (p.end !== null && (!isValidKey(p.end) || p.end < p.start))) return fail(`"${h.name}" has an invalid active period.`);
     }
+    if (h.periods.filter((p) => p.end === null).length > 1) return fail(`"${h.name}" has more than one open active period.`);
   }
   const seen = new Set<string>();
   for (const e of d.entries) {
@@ -278,4 +291,3 @@ export function checkImport(raw: unknown): { ok: true; data: AppData } | { ok: f
   }
   return { ok: true, data: { habits: d.habits, entries: d.entries, settings: d.settings ?? DEFAULT_SETTINGS } };
 }
-

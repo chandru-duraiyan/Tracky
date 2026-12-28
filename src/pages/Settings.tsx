@@ -2,8 +2,10 @@ import { useRef, useState, type ChangeEvent } from 'react';
 import type { Habit, Settings as SettingsT } from '../../shared/types.ts';
 import { validateHabitInput, validateSettings } from '../../shared/validation.ts';
 import { DatePicker } from '../components/DatePicker.tsx';
-import { IconDownload, IconMonitor, IconMoon, IconSun, IconTrash, IconUpload } from '../components/Icons.tsx';
+import { IconDownload, IconLogout, IconMonitor, IconMoon, IconSun, IconTrash, IconUpload } from '../components/Icons.tsx';
 import { Button, Card, ConfirmDialog, Field, Segmented } from '../components/ui.tsx';
+import { api } from '../lib/api.ts';
+import { signOut, useSession } from '../lib/auth.ts';
 import { fmtNumber, plural } from '../lib/format.ts';
 import { href } from '../lib/router.ts';
 import { useStore } from '../lib/store.tsx';
@@ -19,7 +21,20 @@ export function Settings() {
   const [resetText, setResetText] = useState('');
   const [importing, setImporting] = useState<unknown | null>(null);
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const session = useSession();
+
+  const doExport = async (run: () => Promise<void>) => {
+    setExporting(true);
+    try {
+      await run();
+    } catch (err) {
+      store.notify((err as Error).message, 'error');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const save = async (patch: Partial<SettingsT>, message = 'Settings saved') => {
     const check = validateSettings(patch, settings, today);
@@ -166,6 +181,16 @@ export function Settings() {
         <p className="muted small">Daily score = Σ(completion × weight) ÷ Σ(weights). Thresholds apply to numeric habits.</p>
       </Card>
 
+      <Card title="Account">
+        <div className="settings-actions">
+          <div>
+            <div className="setting-title">Signed in as</div>
+            <p className="muted small">{session?.user.email || 'your account'} · your data is private to this account.</p>
+          </div>
+          <Button icon={<IconLogout />} onClick={() => void signOut()}>Sign out</Button>
+        </div>
+      </Card>
+
       <Card title="Your data">
         <div className="settings-actions">
           <div>
@@ -173,8 +198,8 @@ export function Settings() {
             <p className="muted small">Download every habit, entry and setting.</p>
           </div>
           <div className="button-row">
-            <a className="btn btn-secondary btn-md" href="/api/export" download><IconDownload /> JSON</a>
-            <a className="btn btn-secondary btn-md" href="/api/export.csv" download><IconDownload /> CSV</a>
+            <Button icon={<IconDownload />} disabled={exporting} onClick={() => doExport(api.exportJson)}>JSON</Button>
+            <Button icon={<IconDownload />} disabled={exporting} onClick={() => doExport(api.exportCsv)}>CSV</Button>
           </div>
         </div>
         <div className="settings-actions">

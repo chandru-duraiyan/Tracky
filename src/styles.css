@@ -2206,3 +2206,120 @@ a.habit-name:hover {
     forced-color-adjust: none;
   }
 }
+
+/* ------------------------------------------------------------ sign in */
+
+.auth-page {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  background:
+    radial-gradient(1200px 500px at 50% -10%, color-mix(in srgb, var(--brand) 10%, transparent), transparent 70%),
+    var(--bg);
+}
+.auth-card {
+  width: 100%;
+  max-width: 400px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 4px);
+  padding: 32px 28px 24px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 12px 32px rgba(0, 0, 0, 0.06);
+}
+.auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 28px;
+}
+.auth-name {
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.auth-tag {
+  font-size: 0.8rem;
+  color: var(--text-2);
+}
+.auth-title {
+  font-size: 1.35rem;
+  font-weight: 650;
+  margin: 0 0 4px;
+  letter-spacing: -0.01em;
+}
+.auth-sub {
+  margin: 0 0 20px;
+  font-size: 0.9rem;
+}
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.auth-forgot {
+  align-self: flex-end;
+  margin-top: -6px;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.auth-submit {
+  width: 100%;
+  justify-content: center;
+  margin-top: 4px;
+  height: 40px;
+}
+.auth-switch {
+  text-align: center;
+  margin: 20px 0 0;
+}
+.auth-switch .link {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+.auth-alert {
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font-size: 0.875rem;
+  margin-bottom: 16px;
+  line-height: 1.4;
+}
+.auth-alert.error {
+  background: color-mix(in srgb, #dc3c3d 10%, var(--surface));
+  border: 1px solid color-mix(in srgb, #dc3c3d 30%, transparent);
+}
+.auth-alert.info {
+  background: color-mix(in srgb, var(--brand) 10%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--brand) 30%, transparent);
+}
+.auth-alert code {
+  font-size: 0.8em;
+}
+.auth-sent {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.auth-sent h1 {
+  font-size: 1.25rem;
+  margin: 8px 0 0;
+}
+.auth-sent p {
+  margin: 0 0 12px;
+}
+.auth-sent-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--brand);
+  background: color-mix(in srgb, var(--brand) 12%, transparent);
+}

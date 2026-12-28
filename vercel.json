@@ -1,0 +1,6 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "npm ci --registry=https://registry.npmjs.org/ --replace-registry-host=always",
+  "buildCommand": "npm run vercel-build"
+}

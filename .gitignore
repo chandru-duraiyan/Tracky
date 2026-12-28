@@ -3,3 +3,8 @@ dist
 data/*.db
 data/*.db-*
 .DS_Store
+.env
+.env.*
+!.env.example
+.vercel
+backups/

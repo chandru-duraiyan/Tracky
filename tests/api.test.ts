@@ -2,36 +2,57 @@ import { strict as assert } from 'node:assert';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import { createApp } from '../server/app.ts';
-import { openDb } from '../server/db.ts';
 import { addDays, todayKey } from '../shared/dates.ts';
 import type { AppData, Habit } from '../shared/types.ts';
+import { createTestDb, type TestDb } from './pg.ts';
 
 const TZ = 'Asia/Kolkata';
 const today = todayKey(TZ);
-let base = '';
-let close: () => void;
+const ALICE = '00000000-0000-4000-8000-00000000a11c';
+const BOB = '00000000-0000-4000-8000-0000000000b0';
+// Stand-in for Supabase token verification: token "alice" → Alice's id.
+const TOKENS: Record<string, string> = { alice: ALICE, bob: BOB };
 
-async function call<T = any>(method: string, path: string, body?: unknown): Promise<{ status: number; body: T }> {
-  const res = await fetch(base + path, {
-    method,
-    headers: { 'content-type': 'application/json', 'x-timezone': TZ },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+let base = '';
+let db: TestDb;
+let close: () => Promise<void>;
+
+async function call<T = any>(method: string, path: string, body?: unknown, token: string | null = 'alice'): Promise<{ status: number; body: T }> {
+  const headers: Record<string, string> = { 'content-type': 'application/json', 'x-timezone': TZ };
+  if (token) headers.authorization = `Bearer ${token}`;
+  const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await res.text();
   return { status: res.status, body: text ? JSON.parse(text) : (undefined as T) };
 }
 
 before(async () => {
-  const db = openDb(':memory:');
-  const server = createApp(db).listen(0);
+  db = await createTestDb();
+  await db.addUser(ALICE);
+  await db.addUser(BOB);
+  const server = createApp({ db, verifyToken: async (t) => TOKENS[t] ?? null }).listen(0);
   await new Promise((r) => server.once('listening', r));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
-  close = () => {
+  close = async () => {
     server.close();
-    db.close();
+    await db.close();
   };
 });
 after(() => close());
+
+describe('auth', () => {
+  it('health check needs no sign-in and reports the database', async () => {
+    const r = await call('GET', '/health', undefined, null);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body, { ok: true, database: 'ok' });
+  });
+
+  it('rejects requests without a valid token', async () => {
+    assert.equal((await call('GET', '/state', undefined, null)).status, 401);
+    assert.equal((await call('GET', '/state', undefined, 'forged')).status, 401);
+    assert.equal((await call('POST', '/habits', { name: 'x' }, null)).status, 401);
+    assert.equal((await call('GET', '/export.csv', undefined, null)).status, 401);
+  });
+});
 
 describe('API', () => {
   let steps: Habit;
@@ -133,7 +154,7 @@ describe('API', () => {
   it('exports, imports and resets', async () => {
     const exp = (await call<AppData>('GET', '/export')).body;
     assert.equal(exp.habits.length, 2);
-    const csv = await fetch(base + '/export.csv').then((r) => r.text());
+    const csv = await fetch(base + '/export.csv', { headers: { authorization: 'Bearer alice' } }).then((r) => r.text());
     assert.match(csv, /^date,habit,category/);
     assert.match(csv, /10K steps/);
 
@@ -155,5 +176,91 @@ describe('API', () => {
     const state = (await call<AppData>('GET', '/state')).body;
     assert.equal(state.habits.length, 1);
     assert.equal(state.entries.some((e) => e.habitId === habits[0].id), false);
+  });
+});
+
+describe('per-user isolation', () => {
+  let bobHabit: Habit;
+
+  it("each user only sees their own data", async () => {
+    const created = await call<Habit>('POST', '/habits', { name: 'Read', category: 'do', trackingType: 'boolean', weight: 1 }, 'bob');
+    assert.equal(created.status, 201);
+    bobHabit = created.body;
+    await call('PUT', '/entries', { habitId: bobHabit.id, date: today, value: 1 }, 'bob');
+    await call('PUT', '/settings', { streakThreshold: 60 }, 'bob');
+
+    const bob = (await call<AppData>('GET', '/state', undefined, 'bob')).body;
+    assert.deepEqual(bob.habits.map((h) => h.name), ['Read']);
+    assert.equal(bob.settings.streakThreshold, 60);
+
+    const alice = (await call<AppData>('GET', '/state')).body;
+    assert.equal(alice.habits.some((h) => h.id === bobHabit.id), false);
+    assert.equal(alice.entries.some((e) => e.habitId === bobHabit.id), false);
+    assert.equal(alice.settings.streakThreshold, 80);
+  });
+
+  it("another user's habit is invisible to every route", async () => {
+    const id = bobHabit.id;
+    assert.equal((await call('PUT', `/habits/${id}`, { ...bobHabit, startDate: today })).status, 404);
+    assert.equal((await call('POST', `/habits/${id}/deactivate`)).status, 404);
+    assert.equal((await call('DELETE', `/habits/${id}`)).status, 404);
+    assert.equal((await call('PUT', '/entries', { habitId: id, date: today, value: 0 })).status, 404);
+    assert.equal((await call('DELETE', `/entries?habitId=${id}&date=${today}`)).status, 404);
+    await call('PUT', '/habit-order', { ids: [id] });
+    const bob = (await call<AppData>('GET', '/state', undefined, 'bob')).body;
+    assert.equal(bob.habits[0].sortOrder, bobHabit.sortOrder, 'reorder by another user changed nothing');
+    assert.equal(bob.entries[0].value, 1);
+  });
+
+  it("reset and import only touch the caller's rows", async () => {
+    await call('POST', '/reset', { confirm: 'RESET' });
+    const bob = (await call<AppData>('GET', '/state', undefined, 'bob')).body;
+    assert.equal(bob.habits.length, 1);
+    assert.equal(bob.entries.length, 1);
+  });
+});
+
+describe('database rules (row level security and constraints)', () => {
+  const asAlice = <T>(fn: (q: (sql: string, p?: unknown[]) => Promise<any[]>) => Promise<T>) => db.asUser(ALICE, (tx) => fn(tx.query));
+
+  it('cannot write rows owned by someone else', async () => {
+    await assert.rejects(
+      asAlice((q) => q(`insert into habits (user_id, name, category, tracking_type) values ($1, 'spoof', 'do', 'boolean')`, [BOB])),
+      /row-level security/,
+    );
+  });
+
+  it("cannot attach entries to another user's habit", async () => {
+    const [bobHabit] = await db.asUser(BOB, (tx) => tx.query<{ id: number }>('select id from habits'));
+    await assert.rejects(asAlice((q) => q(`insert into entries (habit_id, date, value) values ($1, $2, 1)`, [bobHabit.id, today])));
+  });
+
+  it('signed-out (anon) role has no table access', async () => {
+    await assert.rejects(
+      db.pg.transaction(async (tx) => {
+        await tx.query(`set local role anon`);
+        await tx.query('select * from habits');
+      }),
+      /permission denied/,
+    );
+  });
+
+  it('prevents duplicate daily records and invalid values', async () => {
+    const [h] = await asAlice((q) => q(`insert into habits (name, category, tracking_type) values ('Run', 'do', 'boolean') returning id`));
+    await asAlice((q) => q('insert into entries (habit_id, date, value) values ($1, $2, 1)', [h.id, today]));
+    await assert.rejects(asAlice((q) => q('insert into entries (habit_id, date, value) values ($1, $2, 0)', [h.id, today])), /entries_habit_date_key/);
+    await assert.rejects(asAlice((q) => q('insert into entries (habit_id, date, value) values ($1, $2, -1)', [h.id, addDays(today, -1)])), /check/);
+    await assert.rejects(asAlice((q) => q(`insert into habits (name, category, tracking_type, target) values ('Tea', 'dont', 'numeric', 2)`)), /habits_dont_is_boolean/);
+    await assert.rejects(asAlice((q) => q(`insert into habits (name, category, tracking_type) values ('Steps', 'do', 'numeric')`)), /habits_numeric_has_target/);
+    await assert.rejects(asAlice((q) => q(`insert into habits (name, category, tracking_type, weight) values ('W', 'do', 'boolean', 11)`)), /check/);
+    await assert.rejects(
+      asAlice((q) => q('insert into habit_periods (habit_id, start_date, end_date) values ($1, $2, $3)', [h.id, today, addDays(today, -1)])),
+      /habit_periods_range/,
+    );
+  });
+
+  it('keeps calendar dates exact regardless of server timezone', async () => {
+    const rows = await asAlice((q) => q(`select date::text as d from entries where date = $1`, [today]));
+    assert.equal(rows[0].d, today);
   });
 });
