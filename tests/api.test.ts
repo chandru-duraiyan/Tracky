@@ -220,6 +220,42 @@ describe('per-user isolation', () => {
   });
 });
 
+describe('settings storage', () => {
+  it('stores settings as real JSON values (not double-encoded strings)', async () => {
+    await call('PUT', '/settings', { weekStart: 1, streakThreshold: 70, journeyStart: null, theme: 'light' }, 'bob');
+    await call('PUT', '/settings', { theme: 'dark' }, 'bob');
+    const rows = await db.asUser(BOB, (tx) => tx.query<{ key: string; t: string }>('select key, jsonb_typeof(value) as t from user_settings order by key'));
+    assert.deepEqual(Object.fromEntries(rows.map((r) => [r.key, r.t])), { journeyStart: 'null', streakThreshold: 'number', theme: 'string', weekStart: 'number' });
+    const s = (await call('GET', '/settings', undefined, 'bob')).body;
+    assert.deepEqual(s, { theme: 'dark', streakThreshold: 70, journeyStart: null, weekStart: 1 });
+  });
+
+  it('repairs settings saved double-encoded by the earlier bug', async () => {
+    await db.asUser(BOB, async (tx) => {
+      await tx.query('delete from user_settings');
+      // What the buggy version left behind after a few saves.
+      await tx.query(`insert into user_settings (key, value) values
+        ('weekStart', to_jsonb('"\\"1\\""'::text)), ('journeyStart', to_jsonb('"null"'::text)),
+        ('streakThreshold', to_jsonb('"75"'::text)), ('theme', to_jsonb('"light"'::text))`);
+    });
+    const s = (await call('GET', '/settings', undefined, 'bob')).body;
+    assert.deepEqual(s, { theme: 'light', streakThreshold: 75, journeyStart: null, weekStart: 1 });
+    // The next save rewrites every key cleanly.
+    await call('PUT', '/settings', { weekStart: 0 }, 'bob');
+    const rows = await db.asUser(BOB, (tx) => tx.query<{ key: string; t: string }>('select key, jsonb_typeof(value) as t from user_settings order by key'));
+    assert.deepEqual(rows.map((r) => r.t), ['null', 'number', 'string', 'number']);
+  });
+
+  it('falls back to defaults for invalid stored values', async () => {
+    await db.asUser(BOB, async (tx) => {
+      await tx.query('delete from user_settings');
+      await tx.query(`insert into user_settings (key, value) values ('weekStart', '7'), ('journeyStart', '"not-a-date"'), ('streakThreshold', '500'), ('theme', '"neon"')`);
+    });
+    const s = (await call('GET', '/settings', undefined, 'bob')).body;
+    assert.deepEqual(s, { theme: 'system', streakThreshold: 75, journeyStart: null, weekStart: 1 });
+  });
+});
+
 describe('database rules (row level security and constraints)', () => {
   const asAlice = <T>(fn: (q: (sql: string, p?: unknown[]) => Promise<any[]>) => Promise<T>) => db.asUser(ALICE, (tx) => fn(tx.query));
 

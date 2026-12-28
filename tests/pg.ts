@@ -22,6 +22,20 @@ const SUPABASE_STUB = `
   grant execute on function auth.uid() to anon, authenticated;
 `;
 
+/**
+ * Encode parameters the way the production driver (postgres.js) does, so
+ * tests catch driver-specific surprises: it JSON-encodes every json/jsonb
+ * parameter (even strings) and sends dates/timestamps as ISO timestamps.
+ */
+const toIso = (x: unknown) => (x instanceof Date ? x : new Date(x as string)).toISOString();
+const PROD_SERIALIZERS = {
+  114: (x: unknown) => JSON.stringify(x),
+  3802: (x: unknown) => JSON.stringify(x),
+  1082: toIso,
+  1114: toIso,
+  1184: toIso,
+};
+
 export interface TestDb extends Db {
   pg: PGlite;
   addUser(id: string, email?: string): Promise<void>;
@@ -41,7 +55,7 @@ export async function createTestDb(): Promise<TestDb> {
     async asUser(userId, fn) {
       return pg.transaction(async (tx) => {
         await tx.query(ACT_AS_USER_SQL, [claimsFor(userId)]);
-        return fn({ query: async (text, params) => (await tx.query(text, params)).rows as never[] });
+        return fn({ query: async (text, params) => (await tx.query(text, params, { serializers: PROD_SERIALIZERS })).rows as never[] });
       });
     },
     async ping() {

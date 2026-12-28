@@ -6,7 +6,7 @@
  */
 import { addDays, isValidKey, type DateKey } from '../shared/dates.ts';
 import { DEFAULT_SETTINGS, type ActivePeriod, type AppData, type Entry, type Habit, type Settings } from '../shared/types.ts';
-import type { HabitInput } from '../shared/validation.ts';
+import { normalizeSettings, type HabitInput } from '../shared/validation.ts';
 import type { Tx } from './db.ts';
 
 interface HabitRow {
@@ -193,15 +193,16 @@ export async function deleteEntry(tx: Tx, habitId: number, date: DateKey): Promi
 
 export async function getSettings(tx: Tx): Promise<Settings> {
   const rows = await tx.query<{ key: string; value: string }>('select key, value::text as value from user_settings');
-  const stored = Object.fromEntries(rows.map((r) => [r.key, JSON.parse(r.value)]));
-  return { ...DEFAULT_SETTINGS, ...stored };
+  return normalizeSettings(Object.fromEntries(rows.map((r) => [r.key, JSON.parse(r.value)])));
 }
 
 export async function saveSettings(tx: Tx, settings: Settings): Promise<Settings> {
   for (const [k, v] of Object.entries(settings)) {
     if (!(k in DEFAULT_SETTINGS)) continue;
+    // Sent as text and parsed by Postgres: some drivers JSON-encode jsonb
+    // parameters themselves, which would double-encode an already-encoded value.
     await tx.query(
-      `insert into user_settings (key, value) values ($1, $2::jsonb)
+      `insert into user_settings (key, value) values ($1, $2::text::jsonb)
        on conflict (user_id, key) do update set value = excluded.value`,
       [k, JSON.stringify(v)],
     );
@@ -255,7 +256,7 @@ export async function importAll(tx: Tx, data: AppData) {
   }
   if (data.settings) {
     await tx.query('delete from user_settings');
-    await saveSettings(tx, { ...DEFAULT_SETTINGS, ...data.settings });
+    await saveSettings(tx, normalizeSettings(data.settings as unknown as Record<string, unknown>));
   }
 }
 

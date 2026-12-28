@@ -1,6 +1,7 @@
 import { StrictMode, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { consumeAuthRedirect, useSession } from './lib/auth.ts';
 import { StoreProvider } from './lib/store.tsx';
 import { Login, SetNewPassword } from './pages/Login.tsx';
@@ -25,6 +26,8 @@ function Root() {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <Root />
+    <ErrorBoundary>
+      <Root />
+    </ErrorBoundary>
   </StrictMode>,
 );

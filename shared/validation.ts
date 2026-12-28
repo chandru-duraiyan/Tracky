@@ -1,6 +1,6 @@
 /** Input validation shared by the API and the forms. */
 import { isValidKey, type DateKey } from './dates.ts';
-import type { Category, Settings, ThemePreference, TrackingType } from './types.ts';
+import { DEFAULT_SETTINGS, type Category, type Settings, type ThemePreference, type TrackingType } from './types.ts';
 
 export type FieldErrors = Record<string, string>;
 export type Result<T> = { ok: true; value: T } | { ok: false; errors: FieldErrors };
@@ -114,4 +114,32 @@ export function validateSettings(raw: unknown, current: Settings, today: DateKey
   }
   if (Object.keys(errors).length) return { ok: false, errors };
   return { ok: true, value: next };
+}
+
+/**
+ * Turn stored setting values into a valid Settings object. Unknown or
+ * invalid values fall back to the defaults, and values that were saved
+ * JSON-encoded more than once (an early production bug) are unwrapped.
+ */
+export function normalizeSettings(stored: Record<string, unknown>): Settings {
+  const unwrap = (v: unknown): unknown => {
+    for (let i = 0; i < 8 && typeof v === 'string'; i++) {
+      try {
+        v = JSON.parse(v);
+      } catch {
+        break;
+      }
+    }
+    return v;
+  };
+  const out: Settings = { ...DEFAULT_SETTINGS };
+  const theme = unwrap(stored.theme);
+  if (theme === 'system' || theme === 'light' || theme === 'dark') out.theme = theme;
+  const threshold = unwrap(stored.streakThreshold);
+  if (typeof threshold === 'number' && Number.isInteger(threshold) && threshold >= 1 && threshold <= 100) out.streakThreshold = threshold;
+  const journey = unwrap(stored.journeyStart);
+  if (journey === null || isValidKey(journey)) out.journeyStart = journey;
+  const week = unwrap(stored.weekStart);
+  if (week === 0 || week === 1) out.weekStart = week;
+  return out;
 }
