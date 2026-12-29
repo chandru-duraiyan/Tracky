@@ -8,27 +8,42 @@ Live stack: React + Vite frontend and an Express API, both on **Vercel**, with d
 
 ## Local development
 
-Needs Node 22.18+ and a Supabase project (the free tier is enough). See [Supabase setup](#supabase-setup).
+Locally, Tracky runs on a **SQLite file** (`data/tracky.db`, via Node's built-in `node:sqlite`) with **no sign-in**. It needs no Supabase project, no Vercel and no `.env`. Supabase and Vercel are used only by the live app.
+
+Needs Node 22.18+.
 
 ```bash
 npm install
-cp .env.example .env   # then fill in the three values
-npm run db:migrate     # creates the tables, constraints and RLS policies
-npm run dev            # API on :3417 + web on http://localhost:5173
+npm run dev            # API on 127.0.0.1:3417 + web on http://localhost:5173
 ```
+
+The local API listens on `127.0.0.1` only, because local mode has no sign-in. Optional environment variables: `TRACKY_DB_FILE` (default `data/tracky.db`), `TRACKY_PORT` (default `3417`), `TRACKY_HOST` (default `127.0.0.1`).
+
+How the two modes are chosen:
+
+| | Local | Live |
+| --- | --- | --- |
+| Server | `server/index.ts` (`npm run dev`, `npm start`) | `server/vercel.ts` (Vercel function) |
+| Database | SQLite file (`server/sqlite.ts`) | Supabase Postgres (`server/db.ts`) |
+| Sign-in | None | Supabase Auth |
+| Frontend | dev server and any build not on Vercel | builds on Vercel (`VERCEL=1`), or `TRACKY_MODE=live` |
+
+`server/repo.ts` is shared by both: write its SQL as Postgres, keeping to what SQLite also understands. `server/sqlite.ts` rewrites the few Postgres-only bits (`$1`, `::casts`, `now()`).
 
 | Script | What it does |
 | --- | --- |
-| `npm run dev` | API (watch mode) + Vite dev server |
-| `npm test` | Domain, API, auth, RLS and import tests on an in-process Postgres (PGlite). Needs no Supabase. |
+| `npm run dev` | Local API (watch mode) + Vite dev server |
+| `npm test` | Domain, API, auth, RLS and import tests on an in-process Postgres (PGlite), plus the local SQLite API. Needs no Supabase. |
 | `npm run typecheck` | TypeScript check |
-| `npm run serve` | Production build served by one local process on http://localhost:3417 |
-| `npm run vercel-build` | Builds the Vercel output (`.vercel/output`): static site + `/api` function |
-| `npm run db:migrate` | Applies `supabase/migrations/*.sql` that haven't run yet |
-| `npm run db:import-sqlite -- --email you@example.com` | One-off copy of the old `data/tracky.db` into your account |
-| `npm run db:backup` | Full JSON backup of all tables into `backups/` |
+| `npm run serve` | Local production build served by one process on http://127.0.0.1:3417 |
+| `npm run vercel-build` | Builds the Vercel output (`.vercel/output`): static site + `/api` function. Run it with `TRACKY_MODE=live` outside Vercel. |
+| `npm run db:migrate` | Live only: applies `supabase/migrations/*.sql` that haven't run yet (needs `.env`) |
+| `npm run db:import-sqlite -- --email you@example.com` | Live only: one-off copy of the local `data/tracky.db` into your Supabase account |
+| `npm run db:backup` | Live only: full JSON backup of all tables into `backups/` |
 
-### Environment variables
+### Environment variables (live only)
+
+Only the live app and the `db:*` scripts need these; set them in Vercel, and in a local `.env` only to run the `db:*` scripts.
 
 | Name | Where | Secret? |
 | --- | --- | --- |

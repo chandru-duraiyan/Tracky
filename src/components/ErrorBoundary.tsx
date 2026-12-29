@@ -1,5 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
-import { signOut } from '../lib/auth.ts';
+import { localMode, signOut } from '../lib/auth.ts';
 
 interface State {
   error: Error | null;
@@ -24,11 +24,13 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
       <div className="auth-page">
         <div className="auth-card crash-card" role="alert">
           <h1 className="auth-title">Something went wrong</h1>
-          <p className="muted auth-sub">Tracky hit an unexpected error. Your data is safe on the server.</p>
+          <p className="muted auth-sub">Tracky hit an unexpected error. Your data is safe.</p>
           <pre className="crash-detail">{error.message}</pre>
           <div className="button-row">
             <button type="button" className="btn btn-primary btn-md" onClick={() => window.location.reload()}>Reload</button>
-            <button type="button" className="btn btn-secondary btn-md" onClick={() => void signOut().then(() => window.location.reload())}>Sign out</button>
+            {!localMode && (
+              <button type="button" className="btn btn-secondary btn-md" onClick={() => void signOut().then(() => window.location.reload())}>Sign out</button>
+            )}
           </div>
         </div>
       </div>

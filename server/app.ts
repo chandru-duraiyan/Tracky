@@ -35,7 +35,7 @@ function habitId(req: Request): number {
 
 export interface AppOptions {
   db: Db;
-  /** Checks a Supabase access token and returns the user id (or null). */
+  /** Checks an access token and returns the user id (or null). */
   verifyToken: VerifyToken;
   /** Serve the built frontend from this folder when it exists (local production mode). */
   staticDir?: string;
@@ -272,9 +272,10 @@ export function createApp({ db, verifyToken, staticDir }: AppOptions) {
       res.status(400).json({ error: 'Request body is not valid JSON.' });
       return;
     }
-    // Postgres constraint violations (check / unique / foreign key) are bad input.
-    const code = (err as { code?: string })?.code;
-    if (typeof code === 'string' && code.startsWith('23')) {
+    // Constraint violations (check / unique / foreign key) are bad input:
+    // Postgres SQLSTATE class 23, or SQLITE_CONSTRAINT (19) locally.
+    const { code, errcode } = (err ?? {}) as { code?: string; errcode?: number };
+    if ((typeof code === 'string' && code.startsWith('23')) || (typeof errcode === 'number' && (errcode & 0xff) === 19)) {
       res.status(422).json({ error: 'That change breaks a data rule and was not saved.' });
       return;
     }

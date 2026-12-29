@@ -12,3 +12,6 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
+
+/** True for local Tracky (SQLite, no sign-in); false for the live Vercel build. Set in vite.config.ts. */
+declare const __TRACKY_LOCAL__: boolean;

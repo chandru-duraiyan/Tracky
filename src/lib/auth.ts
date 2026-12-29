@@ -5,6 +5,9 @@
  * (anon) key, from VITE_SUPABASE_URL / VITE_SUPABASE_PUBLISHABLE_KEY.
  * The session is kept in localStorage and refreshed before it expires; the
  * access token goes to Tracky's API as `Authorization: Bearer …`.
+ *
+ * Local Tracky (dev server / local builds) has no sign-in: there is always
+ * one local session, and the API accepts its fixed token.
  */
 import { useSyncExternalStore } from 'react';
 
@@ -13,6 +16,7 @@ const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? import.met
 const STORAGE_KEY = 'tracky-auth';
 
 export const authConfigured = Boolean(SUPABASE_URL && SUPABASE_KEY);
+export const localMode = __TRACKY_LOCAL__;
 
 export interface Session {
   accessToken: string;
@@ -35,10 +39,18 @@ function load(): Session | null {
   }
 }
 
-let session: Session | null = load();
+const LOCAL_SESSION: Session = {
+  accessToken: 'local',
+  refreshToken: '',
+  expiresAt: Number.MAX_SAFE_INTEGER,
+  user: { id: 'local', email: '' },
+};
+
+let session: Session | null = localMode ? LOCAL_SESSION : load();
 const listeners = new Set<() => void>();
 
 function set(next: Session | null) {
+  if (localMode) return;
   session = next;
   if (next) localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   else localStorage.removeItem(STORAGE_KEY);
@@ -47,7 +59,7 @@ function set(next: Session | null) {
 
 // Stay in sync with sign-in / sign-out in other tabs.
 window.addEventListener('storage', (e) => {
-  if (e.key === STORAGE_KEY) {
+  if (!localMode && e.key === STORAGE_KEY) {
     session = load();
     listeners.forEach((l) => l());
   }
@@ -191,6 +203,7 @@ export async function getAccessToken(force = false): Promise<string | null> {
 
 /** Called when the API says the token isn't valid any more. */
 export async function handleUnauthorized(): Promise<string | null> {
+  if (localMode) return null;
   return getAccessToken(true);
 }
 
@@ -201,6 +214,7 @@ export async function handleUnauthorized(): Promise<string | null> {
  * 'recovery', …), or an error message.
  */
 export function consumeAuthRedirect(): { type?: string; error?: string } {
+  if (localMode) return {};
   const hash = window.location.hash.replace(/^#\/?/, '');
   if (!/(^|&)(access_token|error)=/.test(hash)) return {};
   const p = new URLSearchParams(hash);

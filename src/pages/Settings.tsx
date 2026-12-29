@@ -5,7 +5,7 @@ import { DatePicker } from '../components/DatePicker.tsx';
 import { IconDownload, IconLogout, IconMonitor, IconMoon, IconSun, IconTrash, IconUpload } from '../components/Icons.tsx';
 import { Button, Card, ConfirmDialog, Field, Segmented } from '../components/ui.tsx';
 import { api } from '../lib/api.ts';
-import { signOut, useSession } from '../lib/auth.ts';
+import { localMode, signOut, useSession } from '../lib/auth.ts';
 import { fmtNumber, plural } from '../lib/format.ts';
 import { href } from '../lib/router.ts';
 import { useStore } from '../lib/store.tsx';
@@ -181,15 +181,17 @@ export function Settings() {
         <p className="muted small">Daily score = Σ(completion × weight) ÷ Σ(weights). Thresholds apply to numeric habits.</p>
       </Card>
 
-      <Card title="Account">
-        <div className="settings-actions">
-          <div>
-            <div className="setting-title">Signed in as</div>
-            <p className="muted small">{session?.user.email || 'your account'} · your data is private to this account.</p>
+      {!localMode && (
+        <Card title="Account">
+          <div className="settings-actions">
+            <div>
+              <div className="setting-title">Signed in as</div>
+              <p className="muted small">{session?.user.email || 'your account'} · your data is private to this account.</p>
+            </div>
+            <Button icon={<IconLogout />} onClick={() => void signOut()}>Sign out</Button>
           </div>
-          <Button icon={<IconLogout />} onClick={() => void signOut()}>Sign out</Button>
-        </div>
-      </Card>
+        </Card>
+      )}
 
       <Card title="Your data">
         <div className="settings-actions">

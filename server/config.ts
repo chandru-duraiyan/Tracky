@@ -1,7 +1,22 @@
-/** Server configuration from environment variables (never hardcoded). */
-import { supabaseVerifier } from './auth.ts';
+/**
+ * Server configuration.
+ *   Live (Vercel): Supabase Postgres + Supabase Auth, from environment
+ *     variables (never hardcoded). See readConfig / appOptions.
+ *   Local (npm run dev / npm start): a SQLite file and no sign-in. See localOptions.
+ */
+import { supabaseVerifier, type VerifyToken } from './auth.ts';
 import { postgresDb } from './db.ts';
+import { sqliteDb } from './sqlite.ts';
 import type { AppOptions } from './app.ts';
+
+/** Locally there is one user and no sign-in; the browser sends this token. */
+export const LOCAL_TOKEN = 'local';
+export const LOCAL_USER_ID = 'local';
+export const localVerifier: VerifyToken = async (token) => (token === LOCAL_TOKEN ? LOCAL_USER_ID : null);
+
+export function localOptions(file: string): Omit<AppOptions, 'staticDir'> {
+  return { db: sqliteDb(file), verifyToken: localVerifier };
+}
 
 export interface ServerConfig {
   databaseUrl: string;

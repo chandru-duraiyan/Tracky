@@ -1,7 +1,9 @@
 /**
- * Data access (Postgres). Every function runs inside a request transaction
- * created by `Db.asUser`, so Row Level Security scopes all reads and writes
- * to the signed-in user and new rows get their user_id from auth.uid().
+ * Data access. Every function runs inside a request transaction created by
+ * `Db.asUser`. Live (Supabase Postgres), Row Level Security scopes all reads
+ * and writes to the signed-in user and new rows get their user_id from
+ * auth.uid(). Locally the same SQL runs on SQLite (sqlite.ts translates it),
+ * so keep queries to plain SQL that both understand.
  * Input is validated in app.ts before reaching here.
  */
 import { addDays, isValidKey, type DateKey } from '../shared/dates.ts';
@@ -97,8 +99,8 @@ export async function getHabit(tx: Tx, id: number): Promise<Habit | null> {
 export async function createHabit(tx: Tx, input: HabitInput): Promise<Habit> {
   const [{ next }] = await tx.query<{ next: number }>('select (coalesce(max(sort_order), -1) + 1)::int as next from habits');
   const [{ id }] = await tx.query<{ id: number }>(
-    `insert into habits (name, category, description, tracking_type, target, unit, weight, threshold, sort_order)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
+    `insert into habits (name, category, description, tracking_type, target, unit, weight, threshold, sort_order, created_at)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, now()) returning id`,
     [input.name, input.category, input.description, input.trackingType, input.target, input.unit, input.weight, input.threshold, next],
   );
   await tx.query('insert into habit_periods (habit_id, start_date, end_date) values ($1, $2, null)', [id, input.startDate]);
@@ -160,12 +162,7 @@ export async function deleteHabit(tx: Tx, id: number): Promise<boolean> {
 }
 
 export async function reorderHabits(tx: Tx, ids: number[]) {
-  await tx.query(
-    `update habits h set sort_order = v.ord - 1
-     from unnest($1::int[]) with ordinality as v(id, ord)
-     where h.id = v.id`,
-    [ids],
-  );
+  for (const [i, id] of ids.entries()) await tx.query('update habits set sort_order = $1 where id = $2', [i, id]);
 }
 
 // ----------------------------------------------------------------- entries
@@ -177,7 +174,7 @@ export async function listEntries(tx: Tx): Promise<Entry[]> {
 /** Insert or replace the single entry for (habit, date). */
 export async function upsertEntry(tx: Tx, habitId: number, date: DateKey, value: number): Promise<Entry> {
   const [row] = await tx.query<EntryRow>(
-    `insert into entries (habit_id, date, value) values ($1, $2, $3)
+    `insert into entries (habit_id, date, value, updated_at) values ($1, $2, $3, now())
      on conflict (habit_id, date) do update set value = excluded.value, updated_at = now()
      returning ${ENTRY_COLS}`,
     [habitId, date, value],
