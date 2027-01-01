@@ -61,10 +61,12 @@ export function YearHeatmap({
     if (firstOfMonth) monthLabels.push({ x: left + i * step, label: fmtMonthShort(firstOfMonth) });
   });
 
-  // When it has to scroll, start at the most recent weeks.
+  // When it has to scroll, show today (or the year's last weeks).
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollLeft = el.scrollWidth;
+    if (!el) return;
+    const cell = el.querySelector<HTMLElement>('.hm-cell.is-today');
+    el.scrollLeft = cell ? cell.offsetLeft - el.clientWidth + cell.offsetWidth * 4 : el.scrollWidth;
   }, [year, available]);
 
   return (

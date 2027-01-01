@@ -15,7 +15,7 @@ import { Settings } from './pages/Settings.tsx';
 
 const NAV: { to: string; label: string; icon: ReactNode; match: (seg: string | undefined) => boolean }[] = [
   { to: '/', label: 'Dashboard', icon: <IconHome />, match: (s) => s === undefined },
-  { to: '/habits', label: 'My Habits', icon: <IconList />, match: (s) => s === 'habits' },
+  { to: '/habits', label: 'Habits', icon: <IconList />, match: (s) => s === 'habits' },
   { to: '/analytics', label: 'Analytics', icon: <IconChart />, match: (s) => s === 'analytics' },
   { to: '/settings', label: 'Settings', icon: <IconSettings />, match: (s) => s === 'settings' },
 ];
@@ -37,8 +37,36 @@ export function App() {
   else if (first === 'settings') page = <Settings />;
   else page = <ErrorState message="This page doesn’t exist." />;
 
+  const todayCard =
+    status === 'ready' && data.habits.length > 0 ? (
+      <a className="sidebar-today" href={href('/')} title="Open today">
+        <MiniRing score={todayScore} size={40} stroke={3.5}>{todayScore == null ? '–' : Math.round(todayScore)}</MiniRing>
+        <div>
+          <div className="sidebar-today-title">Today · {todayScore == null ? 'not started' : scoreCategory(todayScore).label}</div>
+          <div className="sidebar-today-sub" aria-label={`Score ${fmtScore(todayScore)}, ${plural(streak.current, 'day')} streak`}>
+            <IconFlame size={12} /> {plural(streak.current, 'day')} streak
+          </div>
+        </div>
+      </a>
+    ) : (
+      <div className="sidebar-foot">Better you.</div>
+    );
+
   return (
     <div className="app">
+      {/* Phones: slim top bar; the sidebar becomes the bottom tab bar. */}
+      <header className="topbar">
+        <a className="topbar-brand" href={href('/')}>
+          <Logo size={26} />
+          <span>Tracky</span>
+        </a>
+        {status === 'ready' && data.habits.length > 0 && (
+          <a className="topbar-today" href={href('/')} aria-label={`Today: score ${fmtScore(todayScore)}, ${plural(streak.current, 'day')} streak`}>
+            <span className="topbar-streak"><IconFlame size={14} /> {streak.current}</span>
+            <MiniRing score={todayScore} size={30} stroke={3}>{todayScore == null ? '–' : Math.round(todayScore)}</MiniRing>
+          </a>
+        )}
+      </header>
       <aside className="sidebar">
         <a className="brand" href={href('/')}>
           <Logo />
@@ -55,19 +83,7 @@ export function App() {
             </a>
           ))}
         </nav>
-        {status === 'ready' && data.habits.length > 0 ? (
-          <a className="sidebar-today" href={href('/')} title="Open today">
-            <MiniRing score={todayScore} size={40} stroke={3.5}>{todayScore == null ? '–' : Math.round(todayScore)}</MiniRing>
-            <div>
-              <div className="sidebar-today-title">Today · {todayScore == null ? 'not started' : scoreCategory(todayScore).label}</div>
-              <div className="sidebar-today-sub" aria-label={`Score ${fmtScore(todayScore)}, ${plural(streak.current, 'day')} streak`}>
-                <IconFlame size={12} /> {plural(streak.current, 'day')} streak
-              </div>
-            </div>
-          </a>
-        ) : (
-          <div className="sidebar-foot">Better you.</div>
-        )}
+        {todayCard}
       </aside>
       <main className="main">{page}</main>
       <Toasts />

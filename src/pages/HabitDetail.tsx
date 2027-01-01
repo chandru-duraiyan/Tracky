@@ -102,7 +102,9 @@ export function HabitDetail({ id }: { id: number }) {
     <div className="page">
       <a className="link small back-link" href={href('/habits')}><IconChevronLeft size={14} /> My Habits</a>
       <header className="page-header">
-        <div>
+        <div className="detail-title">
+          <h1>{habit.name}</h1>
+          {habit.description && <p className="muted">{habit.description}</p>}
           <div className="habit-meta">
             <Badge tone={habit.category} icon={habit.category === 'dont' ? <IconBan size={12} /> : <IconCircleCheck size={12} />}>
               {habit.category === 'dont' ? 'Don’t' : 'Do'}
@@ -112,8 +114,6 @@ export function HabitDetail({ id }: { id: number }) {
             <span>Weight {habit.weight}</span>
             <span>Since {fmtShortYear(start)}</span>
           </div>
-          <h1>{habit.name}</h1>
-          {habit.description && <p className="muted">{habit.description}</p>}
         </div>
         <div className="header-actions">
           <Button icon={habit.active ? <IconPause /> : <IconPlay />} onClick={toggleActive}>{habit.active ? 'Pause' : 'Resume'}</Button>
