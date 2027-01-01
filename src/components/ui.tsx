@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
-import { useStore } from '../lib/store.tsx';
-import { IconAlert, IconX } from './Icons.tsx';
+import { useCallback, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { TOAST_MS, useStore, type Toast } from '../lib/store.tsx';
+import { IconAlert, IconCheck, IconX } from './Icons.tsx';
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger';
 
@@ -216,14 +216,72 @@ export function ErrorState({ message, onRetry }: { message: string; onRetry?: ()
 export function Toasts() {
   const { toasts, dismiss } = useStore();
   return (
-    <div className="toasts" aria-live="polite">
+    <div className="toasts" role="region" aria-label="Notifications">
       {toasts.map((t) => (
-        <div key={t.id} className={`toast toast-${t.kind}`}>
-          <span>{t.message}</span>
-          <button type="button" onClick={() => dismiss(t.id)} aria-label="Dismiss"><IconX size={14} /></button>
-        </div>
+        <ToastItem key={t.id} toast={t} onDone={() => dismiss(t.id)} />
       ))}
     </div>
+  );
+}
+
+function ToastItem({ toast, onDone }: { toast: Toast; onDone: () => void }) {
+  const [leaving, setLeaving] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const duration = TOAST_MS[toast.kind];
+  const left = useRef<number>(duration);
+  const doneRef = useRef(onDone);
+  doneRef.current = onDone;
+
+  const close = useCallback(() => setLeaving(true), []);
+
+  // Count down only while not paused; keep what is left between pauses.
+  useEffect(() => {
+    if (paused || leaving) return;
+    const started = Date.now();
+    const timer = setTimeout(close, left.current);
+    return () => {
+      clearTimeout(timer);
+      left.current = Math.max(0, left.current - (Date.now() - started));
+    };
+  }, [paused, leaving, close]);
+
+  // Let the exit animation play, then remove.
+  useEffect(() => {
+    if (!leaving) return;
+    const timer = setTimeout(() => doneRef.current(), 180);
+    return () => clearTimeout(timer);
+  }, [leaving]);
+
+  const icon = toast.kind === 'error' ? <IconAlert size={16} /> : toast.kind === 'info' ? <IconInfo /> : <IconCheck size={16} />;
+  return (
+    <div
+      className={`toast toast-${toast.kind} ${leaving ? 'leaving' : ''} ${paused ? 'paused' : ''}`}
+      role={toast.kind === 'error' ? 'alert' : 'status'}
+      aria-live={toast.kind === 'error' ? 'assertive' : 'polite'}
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onFocus={() => setPaused(true)}
+      onBlur={() => setPaused(false)}
+    >
+      <span className="toast-icon" aria-hidden="true">{icon}</span>
+      <div className="toast-body">
+        {toast.kind === 'error' && <div className="toast-title">Something went wrong</div>}
+        <div className="toast-message">{toast.message}</div>
+      </div>
+      <button type="button" className="toast-close" onClick={close} aria-label="Dismiss notification">
+        <IconX size={14} />
+      </button>
+      <span className="toast-timer" style={{ animationDuration: `${duration}ms` }} aria-hidden="true" />
+    </div>
+  );
+}
+
+function IconInfo() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v5M12 8h.01" />
+    </svg>
   );
 }
 

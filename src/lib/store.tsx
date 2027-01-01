@@ -13,8 +13,12 @@ import { api } from './api.ts';
 export interface Toast {
   id: number;
   message: string;
-  kind: 'info' | 'error';
+  kind: 'success' | 'info' | 'error';
 }
+
+/** How long a toast stays up (hover or focus pauses it). */
+export const TOAST_MS = { success: 3500, info: 4000, error: 7000 } as const;
+const MAX_TOASTS = 3;
 
 interface Store {
   status: 'loading' | 'ready' | 'error';
@@ -85,10 +89,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const today = useToday();
   const toastId = useRef(0);
 
-  const notify = useCallback((message: string, kind: Toast['kind'] = 'info') => {
+  // Timing lives in <Toasts> so it can pause on hover and animate out.
+  const notify = useCallback((message: string, kind: Toast['kind'] = 'success') => {
     const id = ++toastId.current;
-    setToasts((t) => [...t, { id, message, kind }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' ? 6000 : 3000);
+    setToasts((t) => [...t.filter((x) => x.message !== message), { id, message, kind }].slice(-MAX_TOASTS));
   }, []);
   const dismiss = useCallback((id: number) => setToasts((t) => t.filter((x) => x.id !== id)), []);
 
