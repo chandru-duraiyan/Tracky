@@ -134,11 +134,11 @@ export function Habits() {
                               {h.name}
                               {!h.active && <Badge>Paused</Badge>}
                             </div>
-                            {h.description && <div className="muted small clamp">{h.description}</div>}
+                            {h.description && <div className="muted small clamp hide-sm">{h.description}</div>}
                             <div className="habit-meta">
                               <span>{habitTargetText(h)}</span>
                               <span>Weight {h.weight}</span>
-                              <span>Since {fmtShortYear(start)}</span>
+                              <span className="hide-sm">Since {fmtShortYear(start)}</span>
                             </div>
                           </button>
                           <div className="week-dots" role="img" aria-label="Last 7 days">

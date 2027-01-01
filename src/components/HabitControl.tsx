@@ -26,21 +26,23 @@ function BooleanControl({ habit, date, entry }: { habit: Habit; date: DateKey; e
         type="button"
         className={`track-btn yes ${value === 1 ? 'on' : ''}`}
         aria-pressed={value === 1}
+        aria-label={dont ? 'Avoided' : 'Done'}
         onClick={() => toggle(1)}
-        title={value === 1 ? 'Click again to clear' : undefined}
+        title={value === 1 ? 'Tap again to clear' : dont ? 'Avoided' : 'Done'}
       >
-        {dont ? <IconBan size={16} /> : <IconCheck size={16} />}
-        <span>{dont ? 'Avoided' : 'Done'}</span>
+        {dont ? <IconBan size={17} /> : <IconCheck size={17} />}
+        <span className="track-label">{dont ? 'Avoided' : 'Done'}</span>
       </button>
       <button
         type="button"
         className={`track-btn no ${value === 0 ? 'on' : ''}`}
         aria-pressed={value === 0}
+        aria-label={dont ? 'Slipped' : 'Missed'}
         onClick={() => toggle(0)}
-        title={value === 0 ? 'Click again to clear' : undefined}
+        title={value === 0 ? 'Tap again to clear' : dont ? 'Slipped' : 'Missed'}
       >
-        <IconX size={16} />
-        <span>{dont ? 'Slipped' : 'Missed'}</span>
+        <IconX size={17} />
+        <span className="track-label">{dont ? 'Slipped' : 'Missed'}</span>
       </button>
     </div>
   );
@@ -101,7 +103,7 @@ function NumericControl({ habit, date, entry }: { habit: Habit; date: DateKey; e
             onKeyDown={onKey}
           />
           <span className="numeric-target">
-            / {fmtNumber(habit.target ?? 0)} {habit.unit}
+            <span className="numeric-of">/ {fmtNumber(habit.target ?? 0)}</span> {habit.unit}
           </span>
         </div>
         <button
@@ -109,7 +111,7 @@ function NumericControl({ habit, date, entry }: { habit: Habit; date: DateKey; e
           className={`track-btn yes icon-only ${status === 'completed' && entry!.value >= (habit.target ?? Infinity) ? 'on' : ''}`}
           onClick={() => setEntry(habit.id, date, habit.target ?? 0)}
           title="Hit the target"
-          aria-label="Mark target reached"
+          aria-label="Mark target reached" aria-pressed={!!entry && entry.value >= (habit.target ?? Infinity)}
         >
           <IconTarget size={16} />
         </button>
@@ -119,13 +121,16 @@ function NumericControl({ habit, date, entry }: { habit: Habit; date: DateKey; e
           onClick={() => (entry?.value === 0 ? clearEntry(habit.id, date) : setEntry(habit.id, date, 0))}
           title="Missed (0)"
           aria-label="Mark missed"
+          aria-pressed={entry?.value === 0}
         >
           <IconX size={16} />
         </button>
-        {entry && entry.value !== 0 && (
+        {entry && entry.value !== 0 ? (
           <button type="button" className="track-btn ghost icon-only" onClick={() => clearEntry(habit.id, date)} title="Clear" aria-label="Clear entry">
             <IconUndo size={15} />
           </button>
+        ) : (
+          <span className="track-slot" aria-hidden="true" />
         )}
       </div>
       <div className="numeric-progress">
